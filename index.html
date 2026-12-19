@@ -1,0 +1,764 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Finance Tracker v1.3</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { darkMode: 'class' };
+  </script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <style>
+    body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
+  </style>
+</head>
+<body class="bg-slate-100 text-slate-900">
+  <div id="root"></div>
+
+  <script type="text/babel">
+    const { useState, useMemo, useEffect, useRef } = React;
+
+    /* ---------- CONSTANTS ---------- */
+    const APP_VERSION = 'v1.3';
+    const STORAGE_KEY = 'finance_tracker_v13_state';
+    const MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+    const MONTH_FULL_NAMES = {
+      JAN:'January', FEB:'February', MAR:'March', APR:'April', MAY:'May', JUN:'June',
+      JUL:'July', AUG:'August', SEP:'September', OCT:'October', NOV:'November', DEC:'December'
+    };
+
+    const GRADIENT_ACCENT = 'bg-gradient-to-r from-amber-300 via-orange-400 to-rose-400';
+    const GRADIENT_TEXT = 'bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 bg-clip-text text-transparent';
+    const INVERTED_ACCENT = 'bg-slate-950 border border-slate-800';
+    const INVERTED_TEXT = 'bg-gradient-to-r from-amber-300 via-orange-300 to-rose-400 bg-clip-text text-transparent';
+
+    const GROUP_META = {
+      bills: { label: 'Bills & Home', color: '#f59e0b' },
+      subscriptions: { label: 'Subscriptions & Memberships', color: '#fb923c' },
+      living: { label: 'Living & Transport', color: '#fb7185' },
+      debt: { label: 'Debt Repayments', color: '#e11d48' }
+    };
+
+    const DEFAULT_CATEGORIES = [
+      { id: 'cat-mortgage', name: 'Mortgage / Rent', group: 'bills', defaultBudget: 2400 },
+      { id: 'cat-electricity', name: 'Electricity', group: 'bills', defaultBudget: 220 },
+      { id: 'cat-water', name: 'Water', group: 'bills', defaultBudget: 110 },
+      { id: 'cat-internet', name: 'Internet', group: 'bills', defaultBudget: 90 },
+      { id: 'cat-phone', name: 'Mobile Phone', group: 'bills', defaultBudget: 75 },
+      { id: 'cat-insurance', name: 'Insurance', group: 'bills', defaultBudget: 240 },
+      { id: 'cat-netflix', name: 'Netflix / Streaming', group: 'subscriptions', defaultBudget: 45 },
+      { id: 'cat-spotify', name: 'Spotify', group: 'subscriptions', defaultBudget: 22 },
+      { id: 'cat-gym', name: 'Gym Membership', group: 'subscriptions', defaultBudget: 80 },
+      { id: 'cat-groceries', name: 'Groceries', group: 'living', defaultBudget: 900 },
+      { id: 'cat-petrol', name: 'Petrol / Transport', group: 'living', defaultBudget: 320 },
+      { id: 'cat-dining', name: 'Dining Out', group: 'living', defaultBudget: 350 },
+      { id: 'cat-personal', name: 'Personal / Shopping', group: 'living', defaultBudget: 250 },
+      { id: 'cat-card', name: 'Credit Card Repayment', group: 'debt', defaultBudget: 400 }
+    ];
+
+    const DEFAULT_SAVINGS_GOALS = [
+      { id: 'goal-emergency', name: 'Emergency Fund', target: 20000, savedPrior: 0, monthlyBudget: 600 },
+      { id: 'goal-holiday', name: 'Family Holiday', target: 8000, savedPrior: 0, monthlyBudget: 350 }
+    ];
+
+    const DEFAULT_DEBTS = [
+      { id: 'debt-cc', name: 'Credit Card', balance: 0, monthlyTarget: 400, rate: 19.9 }
+    ];
+
+    const DEFAULT_PAYDAY_SPLITS = [
+      { id: 'ps-1', name: 'Bills Account', pct: 50 },
+      { id: 'ps-2', name: 'Living & Groceries', pct: 25 },
+      { id: 'ps-3', name: 'Savings / Offset', pct: 20 },
+      { id: 'ps-4', name: 'Personal Fun', pct: 5 }
+    ];
+
+    /* ---------- HELPERS ---------- */
+    const formatAUD = (val) =>
+      new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(Number(val) || 0);
+    const formatAUDShort = (val) =>
+      new Intl.NumberFormat('en-AU', { style: 'currency', currency: 'AUD', maximumFractionDigits: 0 }).format(Number(val) || 0);
+
+    function getLastSaturday(year, monthIndex) {
+      const lastDay = new Date(year, monthIndex + 1, 0);
+      const diff = (lastDay.getDay() - 6 + 7) % 7;
+      lastDay.setDate(lastDay.getDate() - diff);
+      return `${lastDay.getFullYear()}-${String(lastDay.getMonth() + 1).padStart(2, '0')}-${String(lastDay.getDate()).padStart(2, '0')}`;
+    }
+
+    function getNextMonthInfo(monthAbbr, year) {
+      const idx = MONTHS.indexOf(monthAbbr);
+      return idx === 11 ? { month: 'JAN', year: year + 1, idx: 0 } : { month: MONTHS[idx + 1], year, idx: idx + 1 };
+    }
+
+    function getPrevMonthInfo(monthAbbr, year, stepsBack = 1) {
+      let idx = MONTHS.indexOf(monthAbbr);
+      let yr = year;
+      for (let i = 0; i < stepsBack; i++) {
+        idx -= 1;
+        if (idx < 0) { idx = 11; yr -= 1; }
+      }
+      return { month: MONTHS[idx], year: yr, idx };
+    }
+
+    function formatDurationWeeks(totalWeeks) {
+      if (totalWeeks <= 0) return '0 mos';
+      const yrs = Math.floor(totalWeeks / 52);
+      const mos = Math.round(((totalWeeks % 52) / 52) * 12);
+      if (mos === 12) return `${yrs + 1} yrs 0 mos`;
+      if (yrs > 0 && mos > 0) return `${yrs} yrs ${mos} mos`;
+      if (yrs > 0) return `${yrs} yrs`;
+      return `${Math.max(1, mos)} mos`;
+    }
+
+    function simulateMortgage(balance, weeklyPayment, ratePct, offset) {
+      const maxWeeks = 52 * 60;
+      const r = ratePct / 100 / 52;
+      if (balance <= 0) return { weeks: 0, totalInterest: 0, totalPaid: 0, tooLow: false };
+      const firstInterest = Math.max(0, balance - offset) * r;
+      if (weeklyPayment <= 0 || weeklyPayment <= firstInterest + 0.0001) {
+        return { weeks: Infinity, totalInterest: Infinity, totalPaid: Infinity, tooLow: true };
+      }
+      let bal = balance, weeks = 0, totalInterest = 0, totalPaid = 0;
+      while (bal > 0.01 && weeks < maxWeeks) {
+        const interest = Math.max(0, bal - offset) * r;
+        const pay = Math.min(bal + interest, weeklyPayment);
+        totalInterest += interest;
+        totalPaid += pay;
+        bal = bal + interest - pay;
+        weeks++;
+      }
+      return { weeks, totalInterest, totalPaid, tooLow: false };
+    }
+
+    function computePropertyMetrics(prop) {
+      const startingValue = Math.max(0, parseFloat(prop.startingValue ?? prop.value) || 0);
+      const currentBalance = prop.currentBalance !== undefined
+        ? Math.max(0, parseFloat(prop.currentBalance) || 0)
+        : Math.max(0, startingValue - (parseFloat(prop.paid) || 0));
+      const weeklyRepayment = Math.max(0, parseFloat(prop.weeklyRepayment) || 0);
+      const ratePct = Math.max(0, parseFloat(prop.rate) || 0);
+      const offset = Math.max(0, parseFloat(prop.offset) || 0);
+      const paidOff = Math.max(0, startingValue - currentBalance);
+      const paidPct = startingValue > 0 ? (paidOff / startingValue) * 100 : 0;
+      const netMortgage = Math.max(0, currentBalance - offset);
+      const withOffset = simulateMortgage(currentBalance, weeklyRepayment, ratePct, offset);
+      const noOffset = simulateMortgage(currentBalance, weeklyRepayment, ratePct, 0);
+      const interestSaved = !withOffset.tooLow && !noOffset.tooLow ? Math.max(0, noOffset.totalInterest - withOffset.totalInterest) : 0;
+      const weeksSaved = !withOffset.tooLow && !noOffset.tooLow ? Math.max(0, noOffset.weeks - withOffset.weeks) : 0;
+      let payoffDateStr = '';
+      if (!withOffset.tooLow && Number.isFinite(withOffset.weeks)) {
+        const d = new Date();
+        d.setDate(d.getDate() + withOffset.weeks * 7);
+        payoffDateStr = d.toLocaleDateString('en-AU', { month: 'short', year: 'numeric' });
+      }
+      return {
+        startingValue, currentBalance, weeklyRepayment, ratePct, offset, paidOff, paidPct, netMortgage,
+        durationStr: withOffset.tooLow ? 'Repayment too low' : formatDurationWeeks(withOffset.weeks),
+        payoffDateStr,
+        remainingInterest: withOffset.tooLow ? 0 : withOffset.totalInterest,
+        endTotalRemaining: withOffset.tooLow ? 0 : withOffset.totalPaid,
+        interestSaved, timeSavedStr: formatDurationWeeks(weeksSaved), tooLow: withOffset.tooLow
+      };
+    }
+
+    /* ---------- SIMPLE CHART.JS WRAPPER ---------- */
+    function MiniChart({ type, data, options, height = 220 }) {
+      const canvasRef = useRef(null);
+      const chartRef = useRef(null);
+      useEffect(() => {
+        if (!canvasRef.current || typeof Chart === 'undefined') return;
+        if (chartRef.current) chartRef.current.destroy();
+        chartRef.current = new Chart(canvasRef.current, { type, data, options });
+        return () => { if (chartRef.current) chartRef.current.destroy(); };
+      }, [type, data, options]);
+      return <div style={{ height }} className="relative w-full"><canvas ref={canvasRef} /></div>;
+    }
+
+    /* ---------- LUCIDE ICON WRAPPER ---------- */
+    function Icon({ name, className = 'w-4 h-4' }) {
+      const iconRef = useRef(null);
+      useEffect(() => {
+        if (window.lucide && iconRef.current) {
+          iconRef.current.innerHTML = `<i data-lucide="${name}" class="${className}"></i>`;
+          window.lucide.createIcons({ nodes: [iconRef.current.firstChild] });
+        }
+      }, [name, className]);
+      return <span ref={iconRef} className="inline-flex items-center justify-center shrink-0" />;
+    }
+
+    /* ---------- MAIN APP ---------- */
+    function App() {
+      const loadSaved = () => {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          return raw ? JSON.parse(raw) : {};
+        } catch { return {}; }
+      };
+      const initial = useMemo(loadSaved, []);
+
+      const [isDark, setIsDark] = useState(Boolean(initial.isDark));
+      const [selectedYear, setSelectedYear] = useState(initial.selectedYear || 2026);
+      const [yearsList, setYearsList] = useState(initial.yearsList || [2026, 2027]);
+      const [yearMenuOpen, setYearMenuOpen] = useState(false);
+      const [selectedMonth, setSelectedMonth] = useState(initial.selectedMonth || 'DEC');
+      const [activeTab, setActiveTab] = useState('track');
+      const [trackSubPage, setTrackSubPage] = useState(null);
+      const [settingsOpen, setSettingsOpen] = useState(false);
+
+      const [categories, setCategories] = useState(initial.categories || DEFAULT_CATEGORIES);
+      const [budgets, setBudgets] = useState(initial.budgets || {});
+      const [transactions, setTransactions] = useState(initial.transactions || []);
+      const [savingsGoals, setSavingsGoals] = useState(initial.savingsGoals || DEFAULT_SAVINGS_GOALS);
+      const [savingsActuals, setSavingsActuals] = useState(initial.savingsActuals || {});
+      const [debts, setDebts] = useState(initial.debts || DEFAULT_DEBTS);
+      const [debtActuals, setDebtActuals] = useState(initial.debtActuals || {});
+      const [calendarEvents, setCalendarEvents] = useState(initial.calendarEvents || []);
+      const [paydaySplits, setPaydaySplits] = useState(initial.paydaySplits || DEFAULT_PAYDAY_SPLITS);
+      const [properties, setProperties] = useState(initial.properties || []);
+
+      const [financeDateCommitted, setFinanceDateCommitted] = useState(false);
+      const [financeDateSchedule, setFinanceDateSchedule] = useState(() => getLastSaturday(2026, 11));
+      const [financeDateReminder, setFinanceDateReminder] = useState(true);
+      const [showCelebration, setShowCelebration] = useState(false);
+      const [celebrationStats, setCelebrationStats] = useState(null);
+      const [toastMessage, setToastMessage] = useState('');
+      const fileInputRef = useRef(null);
+
+      // Persist everything to localStorage
+      useEffect(() => {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            isDark, selectedYear, yearsList, selectedMonth, categories, budgets, transactions,
+            savingsGoals, savingsActuals, debts, debtActuals, calendarEvents, paydaySplits, properties
+          }));
+        } catch {}
+      }, [isDark, selectedYear, yearsList, selectedMonth, categories, budgets, transactions,
+          savingsGoals, savingsActuals, debts, debtActuals, calendarEvents, paydaySplits, properties]);
+
+      useEffect(() => {
+        document.documentElement.classList.toggle('dark', isDark);
+      }, [isDark]);
+
+      const showToast = (msg) => {
+        setToastMessage(msg);
+        setTimeout(() => setToastMessage(''), 2600);
+      };
+
+      const getCategoryBudget = (catId, month = selectedMonth, year = selectedYear) => {
+        const key = `${year}-${month}-${catId}`;
+        if (budgets[key] !== undefined) return Number(budgets[key]);
+        const cat = categories.find((c) => c.id === catId);
+        return cat ? Number(cat.defaultBudget) || 0 : 0;
+      };
+      const setCategoryBudget = (catId, value, month = selectedMonth, year = selectedYear) => {
+        setBudgets((prev) => ({ ...prev, [`${year}-${month}-${catId}`]: Number(value) || 0 }));
+      };
+
+      const addTransaction = (tx) => {
+        setTransactions((prev) => [...prev, { ...tx, id: tx.id || `tx-${Date.now()}-${Math.random().toString(36).slice(2,6)}` }]);
+        showToast('Entry logged');
+      };
+      const removeTransaction = (id) => {
+        setTransactions((prev) => prev.filter((t) => t.id !== id));
+        showToast('Entry removed');
+      };
+      const addCategory = (name, group = 'living', defaultBudget = 100) => {
+        const clean = name.trim();
+        if (!clean) return null;
+        const c = { id: `cat-${Date.now()}`, name: clean, group, defaultBudget: Number(defaultBudget) || 0 };
+        setCategories((prev) => [...prev, c]);
+        showToast(`Added "${clean}"`);
+        return c;
+      };
+
+      const handleExportAllData = () => {
+        const payload = { version: APP_VERSION, exportedAt: new Date().toISOString(), categories, budgets, transactions, savingsGoals, savingsActuals, debts, debtActuals, calendarEvents, paydaySplits, properties };
+        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `finance-tracker-backup-${selectedYear}-${selectedMonth}.json`; a.click();
+        URL.revokeObjectURL(url);
+        setSettingsOpen(false);
+        showToast('Exported JSON backup');
+      };
+
+      const handleExportCSV = () => {
+        const header = ['Date','Year','Month','Type','Category/Note','Who','Amount (AUD)'];
+        const rows = transactions.filter((t) => t.year === selectedYear).sort((a,b) => a.date.localeCompare(b.date))
+          .map((t) => [t.date, t.year, t.month, t.type, `"${String(t.note || '').replace(/"/g, '""')}"`, t.who || '', Number(t.amount).toFixed(2)]);
+        const csv = [header.join(','), ...rows.map((r) => r.join(','))].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url; a.download = `finance-tracker-${selectedYear}-transactions.csv`; a.click();
+        URL.revokeObjectURL(url);
+        setSettingsOpen(false);
+        showToast(`Exported ${selectedYear} CSV`);
+      };
+
+      const handleImportData = (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          try {
+            const p = JSON.parse(String(ev.target?.result || '{}'));
+            if (Array.isArray(p.categories)) setCategories(p.categories);
+            if (p.budgets) setBudgets(p.budgets);
+            if (Array.isArray(p.transactions)) setTransactions(p.transactions);
+            if (Array.isArray(p.savingsGoals)) setSavingsGoals(p.savingsGoals);
+            if (p.savingsActuals) setSavingsActuals(p.savingsActuals);
+            if (Array.isArray(p.debts)) setDebts(p.debts);
+            if (p.debtActuals) setDebtActuals(p.debtActuals);
+            if (Array.isArray(p.calendarEvents)) setCalendarEvents(p.calendarEvents);
+            if (Array.isArray(p.paydaySplits)) setPaydaySplits(p.paydaySplits);
+            if (Array.isArray(p.properties)) setProperties(p.properties);
+            setSettingsOpen(false);
+            showToast('Backup imported');
+          } catch { showToast('Invalid JSON file'); }
+        };
+        reader.readAsText(file);
+        e.target.value = '';
+      };
+
+      const handleJumpToNextMonth = () => {
+        const prev = getPrevMonthInfo(selectedMonth, selectedYear, 1);
+        const next = getNextMonthInfo(selectedMonth, selectedYear);
+        const calc = (m, y) => {
+          const inc = transactions.filter((t) => t.year === y && t.month === m && t.type === 'income').reduce((a,b) => a + Number(b.amount), 0);
+          const exp = transactions.filter((t) => t.year === y && t.month === m && t.type === 'expense').reduce((a,b) => a + Number(b.amount), 0);
+          return { inc, exp, saved: Math.max(0, inc - exp) };
+        };
+        const currT = calc(selectedMonth, selectedYear);
+        const prevT = calc(prev.month, prev.year);
+        setCelebrationStats({
+          completedMonth: `${MONTH_FULL_NAMES[selectedMonth]} ${selectedYear}`,
+          nextMonth: `${MONTH_FULL_NAMES[next.month]} ${next.year}`,
+          earned: currT.inc, earnedDiff: currT.inc - prevT.inc,
+          spent: currT.exp, spentDiff: currT.exp - prevT.exp,
+          saved: currT.saved, savedDiff: currT.saved - prevT.saved
+        });
+        if (!yearsList.includes(next.year)) setYearsList((prev) => [...prev, next.year].sort());
+        setSelectedYear(next.year);
+        setSelectedMonth(next.month);
+        setFinanceDateCommitted(false);
+        setFinanceDateSchedule(getLastSaturday(next.year, next.idx));
+        setShowCelebration(true);
+      };
+
+      const bgClass = isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-100 text-slate-900';
+      const cardClass = isDark ? 'bg-slate-900 border border-slate-800 shadow-lg' : 'bg-white border border-slate-200/80 shadow-sm';
+      const titleColor = isDark ? 'text-white' : 'text-slate-950';
+      const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
+
+      const navTabs = [
+        { id: 'track', label: 'Track', icon: 'wallet' },
+        { id: 'dashboard', label: 'Dashboard', icon: 'layout-dashboard' },
+        { id: 'budget', label: 'Budget', icon: 'sliders' },
+        { id: 'finance-date', label: 'Finance Date', icon: 'heart-handshake' },
+        { id: 'payday', label: 'Payday', icon: 'landmark' },
+        { id: 'savings', label: 'Savings', icon: 'piggy-bank' },
+        { id: 'calendar', label: 'Calendar', icon: 'calendar' },
+        { id: 'property', label: 'Property', icon: 'home' }
+      ];
+
+      return (
+        <div className={`min-h-screen transition-colors ${bgClass}`}>
+          {toastMessage && (
+            <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl bg-slate-950 text-white text-xs font-bold shadow-2xl border border-amber-400/40">
+              ✓ {toastMessage}
+            </div>
+          )}
+          <input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={handleImportData} />
+
+          {showCelebration && celebrationStats && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
+              <div className={`${cardClass} max-w-md w-full rounded-3xl p-6 space-y-4`}>
+                <div className="text-center text-2xl">🎉 🎊 ✨</div>
+                <h2 className={`text-xl font-black text-center ${titleColor}`}>Congratulations for completing another month!</h2>
+                <p className={`text-xs text-center ${mutedText}`}>Welcome to <strong className={GRADIENT_TEXT}>{celebrationStats.nextMonth}</strong></p>
+                <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                  <div className="p-2 rounded-xl border border-slate-200 dark:border-slate-700"><p className="text-[10px] font-bold uppercase text-slate-400">Earned</p><p className="font-black text-emerald-500">{formatAUDShort(celebrationStats.earned)}</p></div>
+                  <div className="p-2 rounded-xl border border-slate-200 dark:border-slate-700"><p className="text-[10px] font-bold uppercase text-slate-400">Spent</p><p className="font-black text-rose-500">{formatAUDShort(celebrationStats.spent)}</p></div>
+                  <div className="p-2 rounded-xl border border-slate-200 dark:border-slate-700"><p className="text-[10px] font-bold uppercase text-slate-400">Saved</p><p className="font-black text-amber-500">{formatAUDShort(celebrationStats.saved)}</p></div>
+                </div>
+                <div className="flex justify-end">
+                  <button type="button" onClick={() => setShowCelebration(false)} className={`px-6 py-2 rounded-xl text-xs font-black text-slate-950 ${GRADIENT_ACCENT}`}>Ready</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Header */}
+          <header className={`${isDark ? 'bg-slate-900/90 border-slate-800' : 'bg-white/90 border-slate-200'} border-b sticky top-0 z-30 backdrop-blur-md`}>
+            <div className="max-w-7xl mx-auto px-3 sm:px-6 py-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <h1 className={`text-xl font-black tracking-tight ${titleColor}`}>Finance Tracker</h1>
+                  <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${GRADIENT_ACCENT} text-slate-950`}>{APP_VERSION}</span>
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">Saved Locally</span>
+                </div>
+                <div className="flex items-center gap-2 relative">
+                  <button type="button" onClick={() => setIsDark((d) => !d)} className={`px-3 py-1.5 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-800 border-slate-700 text-amber-300' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                    {isDark ? '☀ Light' : '☾ Dark'}
+                  </button>
+                  <button type="button" onClick={() => setSettingsOpen((o) => !o)} className={`px-3 py-1.5 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-800 border-slate-700 text-slate-200' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
+                    ⚙ Settings
+                  </button>
+                  {settingsOpen && (
+                    <div className={`absolute right-0 top-10 w-52 rounded-2xl p-2 z-50 space-y-1 ${cardClass}`}>
+                      <button type="button" onClick={() => { setActiveTab('data'); setSettingsOpen(false); }} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800">Data &amp; Categories</button>
+                      <button type="button" onClick={handleExportAllData} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800">Export Data (JSON)</button>
+                      <button type="button" onClick={handleExportCSV} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800">Export CSV ({selectedYear})</button>
+                      <button type="button" onClick={() => fileInputRef.current?.click()} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800">Import Data</button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Months + Year Dropdown */}
+              <div className="flex items-center gap-1 w-full">
+                {MONTHS.map((mo) => (
+                  <button key={mo} type="button" onClick={() => setSelectedMonth(mo)}
+                    className={`flex-1 min-w-0 py-1.5 px-1 rounded-xl text-xs font-black transition text-center truncate ${
+                      mo === selectedMonth ? `${GRADIENT_ACCENT} text-slate-950 shadow-sm` : isDark ? 'bg-slate-800/70 text-slate-400 hover:bg-slate-800' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                    }`}>{mo}</button>
+                ))}
+                <div className="relative flex-1 min-w-0">
+                  <button type="button" onClick={() => setYearMenuOpen((o) => !o)} className={`w-full py-1.5 px-1 rounded-xl text-xs font-black ${INVERTED_ACCENT}`}>
+                    <span className={INVERTED_TEXT}>{selectedYear} ▾</span>
+                  </button>
+                  {yearMenuOpen && (
+                    <div className={`absolute right-0 top-9 w-28 rounded-2xl p-1.5 z-50 space-y-0.5 ${cardClass}`}>
+                      {yearsList.map((yr) => (
+                        <button key={yr} type="button" onClick={() => { setSelectedYear(yr); setYearMenuOpen(false); }}
+                          className={`w-full text-center px-3 py-1.5 rounded-xl text-xs font-black ${yr === selectedYear ? `${GRADIENT_ACCENT} text-slate-950` : 'hover:bg-slate-200/50 dark:hover:bg-slate-800'}`}>{yr}</button>
+                      ))}
+                      <button type="button" onClick={() => { const n = Math.max(...yearsList) + 1; setYearsList((p) => [...p, n].sort()); setSelectedYear(n); setYearMenuOpen(false); }}
+                        className="w-full text-center px-2 py-1 rounded-xl text-[10px] font-bold text-amber-500 border-t border-slate-200 dark:border-slate-800 mt-1">+ Add Year</button>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* Navigation Tabs */}
+              <nav className="flex items-center gap-1 overflow-x-auto pb-0.5">
+                {navTabs.map((tab) => (
+                  <button key={tab.id} type="button" onClick={() => { setActiveTab(tab.id); if (tab.id === 'track') setTrackSubPage(null); }}
+                    className={`flex-1 min-w-fit py-1.5 px-2.5 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 whitespace-nowrap transition ${
+                      activeTab === tab.id ? `${GRADIENT_ACCENT} text-slate-950 shadow-sm` : isDark ? 'text-slate-400 hover:bg-slate-800' : 'text-slate-600 hover:bg-slate-100'
+                    }`}>
+                    <Icon name={tab.icon} className="w-3.5 h-3.5 shrink-0" />
+                    <span>{tab.label}</span>
+                  </button>
+                ))}
+              </nav>
+            </div>
+          </header>
+
+          {/* Main Content */}
+          <main className="max-w-7xl mx-auto px-3 sm:px-6 py-5 space-y-5">
+            {activeTab === 'track' && (
+              <div className="space-y-4">
+                <div className={`${cardClass} rounded-2xl px-5 py-4`}>
+                  <h2 className={`text-2xl font-black ${titleColor}`}><span className={GRADIENT_TEXT}>Tracking</span> for {MONTH_FULL_NAMES[selectedMonth]} {selectedYear}</h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {[
+                    { id: 'income', label: 'Income', icon: 'trending-up', color: 'text-emerald-500' },
+                    { id: 'savings', label: 'Savings', icon: 'piggy-bank', color: 'text-sky-500' },
+                    { id: 'expenses', label: 'Expenses', icon: 'receipt', color: 'text-rose-500' },
+                    { id: 'subscriptions', label: 'Subscriptions', icon: 'repeat', color: 'text-amber-500' },
+                    { id: 'bills', label: 'Bills', icon: 'landmark', color: 'text-orange-500' },
+                    { id: 'debt', label: 'Debt', icon: 'credit-card', color: 'text-pink-500' }
+                  ].map((item) => (
+                    <button key={item.id} type="button" onClick={() => setTrackSubPage(item.id)}
+                      className={`${cardClass} rounded-2xl py-3 px-4 flex items-center gap-3 text-left hover:scale-[1.01] transition ${trackSubPage === item.id ? 'ring-2 ring-amber-400' : ''}`}>
+                      <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${isDark ? 'bg-slate-800' : 'bg-slate-100'}`}>
+                        <Icon name={item.icon} className={`w-5 h-5 ${item.color}`} />
+                      </div>
+                      <span className="text-lg font-black">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <QuickLogger selectedMonth={selectedMonth} selectedYear={selectedYear} categories={categories} addTransaction={addTransaction} transactions={transactions} removeTransaction={removeTransaction} cardClass={cardClass} mutedText={mutedText} titleColor={titleColor} isDark={isDark} />
+              </div>
+            )}
+
+            {activeTab === 'dashboard' && (
+              <DashboardSection selectedMonth={selectedMonth} selectedYear={selectedYear} transactions={transactions} categories={categories} getCategoryBudget={getCategoryBudget} savingsGoals={savingsGoals} debts={debts} properties={properties} cardClass={cardClass} mutedText={mutedText} titleColor={titleColor} isDark={isDark} />
+            )}
+
+            {activeTab === 'budget' && (
+              <div className="space-y-4">
+                <div className={`${cardClass} rounded-2xl px-5 py-4`}>
+                  <h2 className={`text-2xl font-black ${titleColor}`}><span className={GRADIENT_TEXT}>Monthly Budget</span> for {MONTH_FULL_NAMES[selectedMonth]} {selectedYear}</h2>
+                </div>
+                {Object.entries(GROUP_META).map(([gKey, meta]) => {
+                  const gCats = categories.filter((c) => c.group === gKey);
+                  if (!gCats.length) return null;
+                  const totB = gCats.reduce((a,c) => a + getCategoryBudget(c.id), 0);
+                  return (
+                    <div key={gKey} className={`${cardClass} rounded-2xl overflow-hidden`}>
+                      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex justify-between text-xs font-black">
+                        <span>{meta.label}</span><span className="text-amber-500">Total: {formatAUD(totB)}</span>
+                      </div>
+                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                        {gCats.map((cat) => (
+                          <div key={cat.id} className="px-4 py-2 flex items-center justify-between gap-2 text-xs">
+                            <span className="font-bold flex-1">{cat.name}</span>
+                            <input type="number" value={getCategoryBudget(cat.id)} onChange={(e) => setCategoryBudget(cat.id, e.target.value)}
+                              className={`w-28 px-2 py-1 rounded-lg border text-right font-black ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-200'}`} />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {activeTab === 'finance-date' && (() => {
+              const next = getNextMonthInfo(selectedMonth, selectedYear);
+              return (
+                <div className="space-y-4">
+                  <div className={`${cardClass} rounded-2xl px-5 py-4 flex flex-wrap items-center justify-between gap-2`}>
+                    <h2 className={`text-2xl font-black ${titleColor}`}>
+                      {financeDateCommitted
+                        ? <><span className={GRADIENT_TEXT}>Jump to</span> {MONTH_FULL_NAMES[next.month]} {next.year}</>
+                        : <><span className={GRADIENT_TEXT}>Planning</span> for {MONTH_FULL_NAMES[next.month]} {next.year}</>}
+                    </h2>
+                    <div className="flex gap-2">
+                      {financeDateCommitted ? (
+                        <>
+                          <button type="button" onClick={handleJumpToNextMonth} className={`px-5 py-2 rounded-xl text-xs font-black text-slate-950 ${GRADIENT_ACCENT}`}>Lets Go</button>
+                          <button type="button" onClick={() => setFinanceDateCommitted(false)} className={`px-4 py-2 rounded-xl text-xs font-black ${INVERTED_ACCENT}`}><span className={INVERTED_TEXT}>Edit</span></button>
+                        </>
+                      ) : (
+                        <button type="button" onClick={() => { setFinanceDateCommitted(true); showToast('Changes committed'); }} className={`px-5 py-2 rounded-xl text-xs font-black ${INVERTED_ACCENT}`}><span className={INVERTED_TEXT}>Commit Changes</span></button>
+                      )}
+                    </div>
+                  </div>
+                  <div className={`${cardClass} rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs`}>
+                    <div className="flex items-center gap-2">
+                      <span className="font-black">Finance Date Schedule:</span>
+                      <input type="date" value={financeDateSchedule} onChange={(e) => setFinanceDateSchedule(e.target.value)} className={`px-2 py-1 rounded border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+                    </div>
+                    <button type="button" onClick={() => setFinanceDateReminder((r) => !r)} className="px-3 py-1 rounded-lg border font-bold text-amber-500">
+                      {financeDateReminder ? '🔔 Reminder On' : '🔕 Reminder Off'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {activeTab === 'payday' && (
+              <div className="space-y-4">
+                <div className={`${cardClass} rounded-2xl px-5 py-4`}>
+                  <h2 className={`text-2xl font-black ${titleColor}`}><span className={GRADIENT_TEXT}>Payday Splitter</span></h2>
+                </div>
+                <div className={`${cardClass} rounded-2xl p-5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3`}>
+                  {paydaySplits.map((s) => (
+                    <div key={s.id} className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-1">
+                      <p className="text-xs font-black">{s.name}</p>
+                      <p className="text-lg font-black text-amber-500">{s.pct}%</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'savings' && (
+              <div className="space-y-4">
+                <div className={`${cardClass} rounded-2xl px-5 py-4`}>
+                  <h2 className={`text-2xl font-black ${titleColor}`}><span className={GRADIENT_TEXT}>Savings and Goals</span></h2>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  {savingsGoals.map((g) => (
+                    <div key={g.id} className={`${cardClass} rounded-2xl p-4 space-y-2`}>
+                      <div className="flex justify-between text-sm font-black"><span>{g.name}</span><span className="text-emerald-500">{formatAUDShort(g.target)}</span></div>
+                      <p className={`text-xs ${mutedText}`}>Monthly budget: {formatAUD(g.monthlyBudget)}</p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'calendar' && (
+              <div className="space-y-4">
+                <div className={`${cardClass} rounded-2xl px-5 py-4`}>
+                  <h2 className={`text-2xl font-black ${titleColor}`}><span className={GRADIENT_TEXT}>Calendar</span> for {MONTH_FULL_NAMES[selectedMonth]} {selectedYear}</h2>
+                </div>
+                <div className={`${cardClass} rounded-2xl p-4 text-xs ${mutedText}`}>
+                  Scheduled events: {calendarEvents.length}
+                </div>
+              </div>
+            )}
+
+            {activeTab === 'property' && (
+              <PropertySection properties={properties} setProperties={setProperties} cardClass={cardClass} mutedText={mutedText} titleColor={titleColor} isDark={isDark} showToast={showToast} />
+            )}
+
+            {activeTab === 'data' && (
+              <div className="space-y-4">
+                <div className={`${cardClass} rounded-2xl px-5 py-4 flex justify-between items-center`}>
+                  <h2 className={`text-2xl font-black ${titleColor}`}>Data &amp; Categories</h2>
+                  <button type="button" onClick={() => { setTransactions([]); setBudgets({}); setProperties([]); showToast('Cleared data'); }}
+                    className="px-4 py-1.5 rounded-xl text-xs font-black border border-rose-300 text-rose-500">Start Fresh</button>
+                </div>
+                <div className={`${cardClass} rounded-2xl divide-y divide-slate-100 dark:divide-slate-800`}>
+                  {categories.map((c) => (
+                    <div key={c.id} className="px-4 py-2 flex justify-between text-xs">
+                      <span className="font-bold">{c.name}</span><span className={mutedText}>{formatAUD(c.defaultBudget)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </main>
+        </div>
+      );
+    }
+
+    function QuickLogger({ selectedMonth, selectedYear, categories, addTransaction, transactions, removeTransaction, cardClass, mutedText, titleColor, isDark }) {
+      const [type, setType] = useState('expense');
+      const [catId, setCatId] = useState(categories[0]?.id || '');
+      const [amount, setAmount] = useState('');
+      const [date, setDate] = useState(`${selectedYear}-${String(MONTHS.indexOf(selectedMonth)+1).padStart(2,'0')}-15`);
+      const rows = transactions.filter((t) => t.year === selectedYear && t.month === selectedMonth).sort((a,b) => a.date.localeCompare(b.date));
+      return (
+        <div className="space-y-4">
+          <form onSubmit={(e) => {
+            e.preventDefault();
+            const amt = parseFloat(amount);
+            if (!amt || amt <= 0) return;
+            const cat = categories.find((c) => c.id === catId);
+            addTransaction({ year: selectedYear, month: selectedMonth, date, type, categoryId: catId, note: type === 'income' ? 'Income' : (cat?.name || 'Expense'), amount: amt });
+            setAmount('');
+          }} className={`${cardClass} rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-5 gap-2 items-center`}>
+            <select value={type} onChange={(e) => setType(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+              <option value="expense">Expense</option>
+              <option value="income">Income</option>
+            </select>
+            <select value={catId} onChange={(e) => setCatId(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+              {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            </select>
+            <input type="number" step="0.01" placeholder="Amount ($)" value={amount} onChange={(e) => setAmount(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+            <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+            <button type="submit" className={`py-2 px-4 rounded-xl text-xs font-black text-slate-950 ${GRADIENT_ACCENT}`}>LOG</button>
+          </form>
+          <div className={`${cardClass} rounded-2xl overflow-hidden`}>
+            {rows.length === 0 ? <p className={`p-5 text-center text-xs ${mutedText}`}>No entries logged for {MONTH_FULL_NAMES[selectedMonth]} {selectedYear}.</p> : (
+              <table className="w-full text-xs">
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {rows.map((tx) => (
+                    <tr key={tx.id}>
+                      <td className="px-4 py-2 font-bold">{tx.date}</td>
+                      <td className="px-4 py-2">{tx.note}</td>
+                      <td className={`px-4 py-2 text-right font-black ${tx.type === 'income' ? 'text-emerald-500' : 'text-rose-500'}`}>{formatAUD(tx.amount)}</td>
+                      <td className="px-4 py-2 text-right"><button type="button" onClick={() => removeTransaction(tx.id)} className="text-rose-500 font-bold">✕</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      );
+    }
+
+    function DashboardSection({ selectedYear, transactions, savingsGoals, debts, properties, cardClass, mutedText, titleColor }) {
+      const inc = transactions.filter((t) => t.year === selectedYear && t.type === 'income').reduce((a,b) => a + Number(b.amount), 0);
+      const exp = transactions.filter((t) => t.year === selectedYear && t.type === 'expense').reduce((a,b) => a + Number(b.amount), 0);
+      const net = inc - exp;
+      const totSavings = savingsGoals.reduce((a,g) => a + Number(g.savedPrior || 0), 0);
+      const totOffset = properties.reduce((a,p) => a + Math.max(0, parseFloat(p.offset) || 0), 0);
+      const totEquity = properties.reduce((a,p) => a + Math.max(0, (parseFloat(p.startingValue) || 0) - (parseFloat(p.currentBalance) || 0)), 0);
+      const totDebt = debts.reduce((a,d) => a + Number(d.balance || 0), 0);
+      const netWorth = totSavings + totOffset + totEquity - totDebt;
+
+      const monthlyIncome = MONTHS.map((m) => transactions.filter((t) => t.year === selectedYear && t.month === m && t.type === 'income').reduce((a,b) => a + Number(b.amount), 0));
+      const monthlyExpense = MONTHS.map((m) => transactions.filter((t) => t.year === selectedYear && t.month === m && t.type === 'expense').reduce((a,b) => a + Number(b.amount), 0));
+
+      return (
+        <div className="space-y-4">
+          <div className={`${cardClass} rounded-2xl px-5 py-4`}>
+            <h2 className={`text-2xl font-black ${titleColor}`}><span className={GRADIENT_TEXT}>Dashboard</span> for {selectedYear}</h2>
+          </div>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <div className={`${cardClass} rounded-2xl p-4`}><p className={`text-[10px] font-bold uppercase ${mutedText}`}>Annual Income</p><p className="text-xl font-black text-emerald-500 mt-1">{formatAUD(inc)}</p></div>
+            <div className={`${cardClass} rounded-2xl p-4`}><p className={`text-[10px] font-bold uppercase ${mutedText}`}>Annual Expenses</p><p className="text-xl font-black text-rose-500 mt-1">{formatAUD(exp)}</p></div>
+            <div className={`${cardClass} rounded-2xl p-4`}><p className={`text-[10px] font-bold uppercase ${mutedText}`}>Net Saved</p><p className="text-xl font-black text-amber-500 mt-1">{formatAUD(net)}</p></div>
+            <div className={`${cardClass} rounded-2xl p-4 ring-1 ring-amber-400/50`}><p className={`text-[10px] font-bold uppercase ${mutedText}`}>Net Worth</p><p className={`text-xl font-black mt-1 ${netWorth >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>{formatAUD(netWorth)}</p></div>
+          </div>
+          <div className={`${cardClass} rounded-2xl p-4`}>
+            <h3 className={`text-sm font-black mb-2 ${titleColor}`}>Income vs Expenses</h3>
+            <MiniChart type="bar" data={{ labels: MONTHS, datasets: [{ label: 'Income', data: monthlyIncome, backgroundColor: '#10b981' }, { label: 'Expenses', data: monthlyExpense, backgroundColor: '#f43f5e' }] }} options={{ responsive: true, maintainAspectRatio: false }} height={240} />
+          </div>
+        </div>
+      );
+    }
+
+    function PropertySection({ properties, setProperties, cardClass, mutedText, titleColor, isDark, showToast }) {
+      const [showAdd, setShowAdd] = useState(false);
+      const [form, setForm] = useState({ title: '', startingValue: '', currentBalance: '', weeklyRepayment: '', rate: '', offset: '0' });
+      return (
+        <div className="space-y-4">
+          <div className={`${cardClass} rounded-2xl px-5 py-4 flex justify-between items-center`}>
+            <h2 className={`text-2xl font-black ${titleColor}`}><span className={GRADIENT_TEXT}>Property Portfolio</span></h2>
+            <button type="button" onClick={() => setShowAdd((s) => !s)} className={`px-4 py-1.5 rounded-xl text-xs font-black text-slate-950 ${GRADIENT_ACCENT}`}>+ Add Property</button>
+          </div>
+          {showAdd && (
+            <form onSubmit={(e) => {
+              e.preventDefault();
+              if (!form.title.trim()) return;
+              setProperties((p) => [...p, { id: `prop_${Date.now()}`, title: form.title.trim(), startingValue: Number(form.startingValue)||0, currentBalance: Number(form.currentBalance)||0, weeklyRepayment: Number(form.weeklyRepayment)||0, rate: Number(form.rate)||0, offset: Number(form.offset)||0, repaymentHistory: [] }]);
+              setForm({ title:'', startingValue:'', currentBalance:'', weeklyRepayment:'', rate:'', offset:'0' });
+              setShowAdd(false);
+              showToast('Property added');
+            }} className={`${cardClass} rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-3 gap-2`}>
+              <input placeholder="Title" required value={form.title} onChange={(e) => setForm((p) => ({ ...p, title: e.target.value }))} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+              <input type="number" placeholder="Starting Value ($)" required value={form.startingValue} onChange={(e) => setForm((p) => ({ ...p, startingValue: e.target.value }))} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+              <input type="number" placeholder="Current Balance ($)" required value={form.currentBalance} onChange={(e) => setForm((p) => ({ ...p, currentBalance: e.target.value }))} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+              <input type="number" placeholder="Weekly Repayment ($)" required value={form.weeklyRepayment} onChange={(e) => setForm((p) => ({ ...p, weeklyRepayment: e.target.value }))} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+              <input type="number" step="any" placeholder="Rate (% p.a.)" required value={form.rate} onChange={(e) => setForm((p) => ({ ...p, rate: e.target.value }))} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+              <input type="number" placeholder="Offset ($)" value={form.offset} onChange={(e) => setForm((p) => ({ ...p, offset: e.target.value }))} className={`px-3 py-2 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-950 border-slate-700' : 'bg-slate-50 border-slate-200'}`} />
+              <button type="submit" className={`sm:col-span-3 py-2 rounded-xl text-xs font-black text-slate-950 ${GRADIENT_ACCENT}`}>Save Property</button>
+            </form>
+          )}
+          <div className="space-y-3">
+            {properties.length === 0 ? <p className={`text-xs text-center py-6 ${mutedText}`}>No properties added yet.</p> : properties.map((prop) => {
+              const m = computePropertyMetrics(prop);
+              return (
+                <div key={prop.id} className={`${cardClass} rounded-2xl p-4 space-y-2`}>
+                  <div className="flex justify-between items-center">
+                    <h3 className={`text-sm font-black ${titleColor}`}>{prop.title}</h3>
+                    <button type="button" onClick={() => setProperties((p) => p.filter((x) => x.id !== prop.id))} className="text-xs font-bold text-rose-500">Remove</button>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                    <div><span className={mutedText}>Paid Off:</span> <strong className="text-emerald-500">{formatAUD(m.paidOff)}</strong></div>
+                    <div><span className={mutedText}>Balance:</span> <strong>{formatAUD(m.currentBalance)}</strong></div>
+                    <div><span className={mutedText}>Time Left:</span> <strong className="text-amber-500">{m.durationStr}</strong></div>
+                    <div><span className={mutedText}>Offset Saves:</span> <strong className="text-emerald-500">{formatAUD(m.interestSaved)}</strong></div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
