@@ -16,6 +16,8 @@
   <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
   <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Google Identity Services for free Google Drive sync -->
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
   <style>
     body { font-family: 'Inter', system-ui, -apple-system, sans-serif; }
   </style>
@@ -29,6 +31,13 @@
     /* ---------- CONSTANTS ---------- */
     const APP_VERSION = 'v1.3';
     const STORAGE_KEY = 'finance_tracker_v13_state';
+    const GDRIVE_CLIENT_ID_KEY = 'finance_tracker_gdrive_client_id';
+    const GDRIVE_FILE_NAME = 'finance-tracker-data.json';
+    const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
+
+    // Paste your Google OAuth Web Client ID here, OR enter it in Settings -> Google Drive Sync
+    const DEFAULT_GDRIVE_CLIENT_ID = '';
+
     const MONTHS = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
     const MONTH_FULL_NAMES = {
       JAN:'January', FEB:'February', MAR:'March', APR:'April', MAY:'May', JUN:'June',
@@ -232,16 +241,168 @@
       const [toastMessage, setToastMessage] = useState('');
       const fileInputRef = useRef(null);
 
-      // Persist everything to localStorage
-      useEffect(() => {
+      // Google Drive Cloud Sync State
+      const [syncStatus, setSyncStatus] = useState('local'); // 'local' | 'syncing' | 'synced' | 'error'
+      const [syncModalOpen, setSyncModalOpen] = useState(false);
+      const [gdriveClientId, setGdriveClientId] = useState(() => {
+        try { return localStorage.getItem(GDRIVE_CLIENT_ID_KEY) || DEFAULT_GDRIVE_CLIENT_ID; } catch { return DEFAULT_GDRIVE_CLIENT_ID; }
+      });
+      const [gdriveToken, setGdriveToken] = useState('');
+      const [gdriveFileId, setGdriveFileId] = useState('');
+      const tokenClientRef = useRef(null);
+      const isRemoteUpdateRef = useRef(false);
+
+      const getCurrentSnapshot = () => ({
+        isDark, selectedYear, yearsList, selectedMonth, categories, budgets, transactions,
+        savingsGoals, savingsActuals, debts, debtActuals, calendarEvents, paydaySplits, properties,
+        updatedAt: new Date().toISOString()
+      });
+
+      const applySnapshot = (data) => {
+        if (!data || typeof data !== 'object') return;
+        isRemoteUpdateRef.current = true;
+        if (Array.isArray(data.categories)) setCategories(data.categories);
+        if (data.budgets && typeof data.budgets === 'object') setBudgets(data.budgets);
+        if (Array.isArray(data.transactions)) setTransactions(data.transactions);
+        if (Array.isArray(data.savingsGoals)) setSavingsGoals(data.savingsGoals);
+        if (data.savingsActuals && typeof data.savingsActuals === 'object') setSavingsActuals(data.savingsActuals);
+        if (Array.isArray(data.debts)) setDebts(data.debts);
+        if (data.debtActuals && typeof data.debtActuals === 'object') setDebtActuals(data.debtActuals);
+        if (Array.isArray(data.calendarEvents)) setCalendarEvents(data.calendarEvents);
+        if (Array.isArray(data.paydaySplits)) setPaydaySplits(data.paydaySplits);
+        if (Array.isArray(data.properties)) setProperties(data.properties);
+        setTimeout(() => { isRemoteUpdateRef.current = false; }, 150);
+      };
+
+      const findOrCreateDriveFile = async (accessToken) => {
+        const q = encodeURIComponent(`name = '${GDRIVE_FILE_NAME}' and trashed = false`);
+        const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&spaces=drive`, {
+          headers: { Authorization: `Bearer ${accessToken}` }
+        });
+        if (!res.ok) throw new Error('Drive search failed');
+        const json = await res.json();
+        if (json.files && json.files.length > 0) {
+          return json.files[0].id;
+        }
+        return null;
+      };
+
+      const pullFromDrive = async (accessToken) => {
+        setSyncStatus('syncing');
         try {
-          localStorage.setItem(STORAGE_KEY, JSON.stringify({
-            isDark, selectedYear, yearsList, selectedMonth, categories, budgets, transactions,
-            savingsGoals, savingsActuals, debts, debtActuals, calendarEvents, paydaySplits, properties
-          }));
+          const fid = await findOrCreateDriveFile(accessToken);
+          if (!fid) {
+            await pushToDrive(accessToken, null);
+            return;
+          }
+          setGdriveFileId(fid);
+          const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fid}?alt=media`, {
+            headers: { Authorization: `Bearer ${accessToken}` }
+          });
+          if (!res.ok) throw new Error('Drive download failed');
+          const data = await res.json();
+          applySnapshot(data);
+          setSyncStatus('synced');
+          showToast('Loaded data from Google Drive');
+        } catch {
+          setSyncStatus('error');
+          showToast('Could not read from Google Drive');
+        }
+      };
+
+      const pushToDrive = async (accessToken, existingFileId = gdriveFileId) => {
+        setSyncStatus('syncing');
+        try {
+          const body = JSON.stringify(getCurrentSnapshot(), null, 2);
+          let fid = existingFileId;
+          if (!fid) {
+            fid = await findOrCreateDriveFile(accessToken);
+          }
+          const metadata = { name: GDRIVE_FILE_NAME, mimeType: 'application/json' };
+          const boundary = '-------financeTrackerBoundary';
+          const multipartBody =
+            `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n` +
+            `--${boundary}\r\nContent-Type: application/json\r\n\r\n${body}\r\n--${boundary}--`;
+
+          const url = fid
+            ? `https://www.googleapis.com/upload/drive/v3/files/${fid}?uploadType=multipart`
+            : 'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart';
+
+          const res = await fetch(url, {
+            method: fid ? 'PATCH' : 'POST',
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              'Content-Type': `multipart/related; boundary=${boundary}`
+            },
+            body: multipartBody
+          });
+          if (!res.ok) throw new Error('Drive upload failed');
+          const saved = await res.json();
+          if (saved.id) setGdriveFileId(saved.id);
+          setSyncStatus('synced');
+        } catch {
+          setSyncStatus('error');
+        }
+      };
+
+      const handleConnectGoogleDrive = () => {
+        const cid = gdriveClientId.trim();
+        if (!cid) {
+          showToast('Enter your Google OAuth Client ID');
+          return;
+        }
+        try { localStorage.setItem(GDRIVE_CLIENT_ID_KEY, cid); } catch {}
+        if (!window.google?.accounts?.oauth2) {
+          showToast('Google sign-in script still loading — try again');
+          return;
+        }
+        tokenClientRef.current = window.google.accounts.oauth2.initTokenClient({
+          client_id: cid,
+          scope: GDRIVE_SCOPE,
+          callback: (resp) => {
+            if (resp.error || !resp.access_token) {
+              setSyncStatus('error');
+              showToast('Google sign-in cancelled or failed');
+              return;
+            }
+            setGdriveToken(resp.access_token);
+            setSyncModalOpen(false);
+            pullFromDrive(resp.access_token);
+          }
+        });
+        tokenClientRef.current.requestAccessToken({ prompt: gdriveToken ? '' : 'consent' });
+      };
+
+      const handleDisconnectGoogleDrive = () => {
+        setGdriveToken('');
+        setGdriveFileId('');
+        setSyncStatus('local');
+        setSyncModalOpen(false);
+        showToast('Disconnected from Google Drive');
+      };
+
+      // Persist everything to localStorage + debounced Google Drive push
+      useEffect(() => {
+        const snapshot = getCurrentSnapshot();
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
         } catch {}
+
+        if (!gdriveToken || isRemoteUpdateRef.current) return;
+        const timer = setTimeout(() => {
+          pushToDrive(gdriveToken);
+        }, 1200);
+        return () => clearTimeout(timer);
       }, [isDark, selectedYear, yearsList, selectedMonth, categories, budgets, transactions,
-          savingsGoals, savingsActuals, debts, debtActuals, calendarEvents, paydaySplits, properties]);
+          savingsGoals, savingsActuals, debts, debtActuals, calendarEvents, paydaySplits, properties, gdriveToken]);
+
+      const handleForceSyncNow = () => {
+        if (!gdriveToken) {
+          setSyncModalOpen(true);
+          return;
+        }
+        pushToDrive(gdriveToken).then(() => showToast('Saved to Google Drive'));
+      };
 
       useEffect(() => {
         document.documentElement.classList.toggle('dark', isDark);
@@ -379,6 +540,51 @@
           )}
           <input ref={fileInputRef} type="file" accept="application/json" className="hidden" onChange={handleImportData} />
 
+          {syncModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
+              <div className={`${cardClass} max-w-lg w-full rounded-3xl p-6 space-y-4`}>
+                <div className="flex items-center justify-between">
+                  <h2 className={`text-lg font-black ${titleColor}`}>Google Drive Sync</h2>
+                  <button type="button" onClick={() => setSyncModalOpen(false)} className="text-xs font-bold px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700">Close</button>
+                </div>
+                <p className={`text-xs ${mutedText}`}>
+                  Save and load <strong>{GDRIVE_FILE_NAME}</strong> directly from your personal Google Drive. 100% free, no subscriptions, and works across your phone and desktop.
+                </p>
+                <div className="space-y-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wide text-slate-500">Google OAuth Client ID</label>
+                  <input
+                    type="text"
+                    value={gdriveClientId}
+                    onChange={(e) => setGdriveClientId(e.target.value)}
+                    placeholder="123456789-abc.apps.googleusercontent.com"
+                    className={`w-full px-3 py-2 rounded-xl border text-xs font-mono ${isDark ? 'bg-slate-950 border-slate-700 text-white' : 'bg-slate-50 border-slate-200'}`}
+                  />
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  {gdriveToken ? (
+                    <>
+                      <div className="flex gap-2">
+                        <button type="button" onClick={() => pullFromDrive(gdriveToken)} className="px-3 py-2 rounded-xl text-xs font-bold border border-sky-500/40 text-sky-600 dark:text-sky-400">
+                          Load from Drive
+                        </button>
+                        <button type="button" onClick={handleForceSyncNow} className="px-3 py-2 rounded-xl text-xs font-bold border border-emerald-500/40 text-emerald-600 dark:text-emerald-400">
+                          Save to Drive
+                        </button>
+                      </div>
+                      <button type="button" onClick={handleDisconnectGoogleDrive} className="px-3 py-2 rounded-xl text-xs font-bold text-rose-500 border border-rose-500/30">
+                        Disconnect
+                      </button>
+                    </>
+                  ) : (
+                    <button type="button" onClick={handleConnectGoogleDrive} className={`ml-auto px-5 py-2 rounded-xl text-xs font-black text-slate-950 ${GRADIENT_ACCENT}`}>
+                      Connect Google Drive
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {showCelebration && celebrationStats && (
             <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4">
               <div className={`${cardClass} max-w-md w-full rounded-3xl p-6 space-y-4`}>
@@ -404,7 +610,22 @@
                 <div className="flex items-center gap-2">
                   <h1 className={`text-xl font-black tracking-tight ${titleColor}`}>Finance Tracker</h1>
                   <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${GRADIENT_ACCENT} text-slate-950`}>{APP_VERSION}</span>
-                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">Saved Locally</span>
+                  <button
+                    type="button"
+                    onClick={() => setSyncModalOpen(true)}
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1 transition ${
+                      syncStatus === 'synced' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' :
+                      syncStatus === 'syncing' ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400' :
+                      syncStatus === 'error' ? 'bg-rose-500/15 text-rose-600 dark:text-rose-400' :
+                      'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                    }`}
+                    title="Click to configure Google Drive Sync"
+                  >
+                    <Icon name={syncStatus === 'error' ? 'cloud-off' : 'cloud'} className="w-3 h-3" />
+                    <span>
+                      {syncStatus === 'synced' ? 'Synced' : syncStatus === 'syncing' ? 'Syncing...' : syncStatus === 'error' ? 'Sync Error' : 'Local'}
+                    </span>
+                  </button>
                 </div>
                 <div className="flex items-center gap-2 relative">
                   <button type="button" onClick={() => setIsDark((d) => !d)} className={`px-3 py-1.5 rounded-xl border text-xs font-bold ${isDark ? 'bg-slate-800 border-slate-700 text-amber-300' : 'bg-slate-50 border-slate-200 text-slate-700'}`}>
@@ -415,6 +636,8 @@
                   </button>
                   {settingsOpen && (
                     <div className={`absolute right-0 top-10 w-52 rounded-2xl p-2 z-50 space-y-1 ${cardClass}`}>
+                      <button type="button" onClick={() => { setSyncModalOpen(true); setSettingsOpen(false); }} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800 flex items-center gap-2"><Icon name="cloud" className="w-3.5 h-3.5" />Google Drive Sync</button>
+                      <button type="button" onClick={() => { handleForceSyncNow(); setSettingsOpen(false); }} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800 flex items-center gap-2"><Icon name="refresh-cw" className="w-3.5 h-3.5" />Sync Now</button>
                       <button type="button" onClick={() => { setActiveTab('data'); setSettingsOpen(false); }} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800">Data &amp; Categories</button>
                       <button type="button" onClick={handleExportAllData} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800">Export Data (JSON)</button>
                       <button type="button" onClick={handleExportCSV} className="w-full text-left px-3 py-1.5 rounded-xl text-xs font-bold hover:bg-slate-200/50 dark:hover:bg-slate-800">Export CSV ({selectedYear})</button>
@@ -434,7 +657,7 @@
                 ))}
                 <div className="relative flex-1 min-w-0">
                   <button type="button" onClick={() => setYearMenuOpen((o) => !o)} className={`w-full py-1.5 px-1 rounded-xl text-xs font-black ${INVERTED_ACCENT}`}>
-                    <span className={INVERTED_TEXT}>{selectedYear} ▾</span>
+                    <span className={INVERTED_TEXT}>{selectedYear}</span>
                   </button>
                   {yearMenuOpen && (
                     <div className={`absolute right-0 top-9 w-28 rounded-2xl p-1.5 z-50 space-y-0.5 ${cardClass}`}>
